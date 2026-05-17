@@ -1,0 +1,107 @@
+#include <M5Unified.h>
+#include <M5UnitENV.h>
+
+SHT3X sht3x;
+QMP6988 qmp;
+bool sensorAvailable = false;
+
+// We use this to only wipe the screen when the sensor is plugged or unplugged
+bool needsFullRedraw = true; 
+
+int sda_pin;
+int scl_pin;
+
+void setup() {
+    auto cfg = M5.config();
+    M5.begin(cfg);
+    delay(500); 
+
+    M5.Display.setRotation(1);
+    
+    sda_pin = M5.Ex_I2C.getSDA();
+    scl_pin = M5.Ex_I2C.getSCL();
+    Wire.begin(sda_pin, scl_pin);
+
+    if (sht3x.begin(&Wire, SHT3X_I2C_ADDR, sda_pin, scl_pin, 400000U)) {
+        sensorAvailable = true;
+        qmp.begin(&Wire, QMP6988_SLAVE_ADDRESS_L, sda_pin, scl_pin, 400000U);
+    }
+
+    // THE FIX: Wipe the screen and draw the static white line ONCE at boot
+    M5.Display.fillScreen(BLACK);
+    M5.Display.drawFastHLine(0, 22, M5.Display.width(), WHITE);
+}
+
+void loop() {
+    M5.update();
+
+    int batLevel = M5.Power.getBatteryLevel();
+
+    M5.Display.startWrite();
+
+    // Hot-Plug Reconnection Logic
+    if (!sensorAvailable) {
+        if (sht3x.begin(&Wire, SHT3X_I2C_ADDR, sda_pin, scl_pin, 400000U)) {
+            sensorAvailable = true;
+            qmp.begin(&Wire, QMP6988_SLAVE_ADDRESS_L, sda_pin, scl_pin, 400000U);
+            needsFullRedraw = true; // Trigger a clean wipe to remove the error message
+        }
+    }
+
+    // --- TOP SYSTEM HEADER ---
+    M5.Display.setTextDatum(top_left);
+    M5.Display.setTextColor(LIGHTGREY, BLACK);
+    M5.Display.setFont(&fonts::DejaVu12);
+    // Added trailing spaces to perfectly erase old digits if battery drops from 100 to 99
+    M5.Display.drawString("Battery: " + String(batLevel) + "%   ", 5, 5);
+
+    M5.Display.setTextDatum(middle_center);
+
+    if (sensorAvailable) {
+        if (sht3x.update()) {
+            qmp.update(); 
+
+            // If we just reconnected, wipe the middle area cleanly ONCE
+            if (needsFullRedraw) {
+                M5.Display.fillRect(0, 25, M5.Display.width(), M5.Display.height() - 25, BLACK);
+                needsFullRedraw = false;
+            }
+
+            // --- TEMPERATURE ---
+            M5.Display.setTextColor(ORANGE, BLACK);
+            M5.Display.setFont(&fonts::FreeSansBold18pt7b);
+            String tempStr = String(sht3x.cTemp, 1) + " C   ";
+            M5.Display.drawString(tempStr, M5.Display.width() / 2, 45);
+
+            // --- HUMIDITY ---
+            M5.Display.setTextColor(CYAN, BLACK);
+            M5.Display.setFont(&fonts::FreeSansBold12pt7b);
+            String humStr = String(sht3x.humidity, 1) + " %   ";
+            M5.Display.drawString(humStr, M5.Display.width() / 2, 80);
+
+            // --- PRESSURE ---
+            M5.Display.setTextColor(GREEN, BLACK);
+            M5.Display.setFont(&fonts::FreeSansBold12pt7b);
+            float pressure_hPa = qmp.pressure / 100.0;
+            String pressStr = String(pressure_hPa, 1) + " hPa   ";
+            M5.Display.drawString(pressStr, M5.Display.width() / 2, 110);
+
+        } else {
+            sensorAvailable = false;
+            needsFullRedraw = true; // Trigger an error state wipe
+        }
+    } else {
+        // Render the Error State
+        if (needsFullRedraw) {
+            M5.Display.fillRect(0, 25, M5.Display.width(), M5.Display.height() - 25, BLACK);
+            needsFullRedraw = false;
+        }
+        M5.Display.setTextColor(RED, BLACK);
+        M5.Display.setFont(&fonts::FreeSansBold12pt7b);
+        M5.Display.drawString("ENV-III Offline", M5.Display.width() / 2, M5.Display.height() / 2 + 10);
+    }
+
+    M5.Display.endWrite();
+
+    delay(1000); 
+}
